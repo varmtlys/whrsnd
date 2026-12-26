@@ -1,0 +1,38 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build
+        shell: cmd
+        run: build.cmd
+
+      # The runner has no sound card, so only exit code 2 (broken language packs) is a failure here.
+      - name: Check language packs
+        shell: pwsh
+        run: |
+          $p = Start-Process .\whrsnd.exe --test -PassThru -Wait
+          "self-test exit code: $($p.ExitCode)"
+          if ($p.ExitCode -eq 2) { exit 1 }
+          exit 0
+
+      - name: Pack
+        shell: pwsh
+        run: Compress-Archive whrsnd.exe, lang "whrsnd-$env:GITHUB_REF_NAME.zip"
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME "whrsnd-$env:GITHUB_REF_NAME.zip" --verify-tag --title $env:GITHUB_REF_NAME --notes-file RELEASE_NOTES.md
