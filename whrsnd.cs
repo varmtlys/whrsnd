@@ -147,11 +147,14 @@ static class Program
             var popup = new Popup();
             var menu = new ContextMenuStrip();
             menu.Opening += (s, e) => { e.Cancel = false; Fill(menu); };
-            Icon icon;
-            using (var ico = typeof(Program).Assembly.GetManifestResourceStream("whrsnd.ico"))
-                icon = new Icon(ico, SystemInformation.SmallIconSize);
-            tray = new NotifyIcon { Icon = icon, ContextMenuStrip = menu, Visible = true };
+            tray = new NotifyIcon { ContextMenuStrip = menu, Icon = TrayIcon(Theme.LightTaskbar), Visible = true };
             UpdateTip();
+            SystemEvents.UserPreferenceChanged += (s, e) => // в том числе смена темы Windows
+            {
+                var old = tray.Icon;
+                tray.Icon = TrayIcon(Theme.LightTaskbar);
+                if (old != null) old.Dispose();
+            };
 
             var handle = popup.Handle; // создаём окно заранее, чтобы работал BeginInvoke
             Watcher.Start(ev => popup.BeginInvoke((Action)(() =>
@@ -165,6 +168,13 @@ static class Program
         // Только после освобождения мьютекса, иначе новая копия решит, что она вторая.
         if (restart) Process.Start(typeof(Program).Assembly.Location);
         return 0;
+    }
+
+    // Чёрный контур для светлой панели задач, белый для тёмной.
+    static Icon TrayIcon(bool lightTaskbar)
+    {
+        using (var ico = typeof(Program).Assembly.GetManifestResourceStream(lightTaskbar ? "tray-black.ico" : "tray-white.ico"))
+            return new Icon(ico, SystemInformation.SmallIconSize);
     }
 
     static void UpdateTip()
@@ -278,6 +288,9 @@ static class Theme
         get { return Settings.Get("Theme", "system"); }
         set { Settings.Set("Theme", value); }
     }
+
+    // Цвет панели задач задаётся в Windows отдельно от темы приложений и не зависит от темы, выбранной в меню.
+    public static bool LightTaskbar { get { return Equals(Registry.GetValue(WindowsKey, "SystemUsesLightTheme", 0), 1); } }
 
     static bool Dark
     {
