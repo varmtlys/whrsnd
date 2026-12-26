@@ -1,0 +1,1 @@
+@%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 /optimize /target:winexe /win32icon:"%~dp0whrsnd.ico" /resource:"%~dp0whrsnd.ico",whrsnd.ico /out:"%~dp0whrsnd.exe" "%~dp0whrsnd.cs"
