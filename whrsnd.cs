@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -14,15 +15,120 @@ using Microsoft.Win32;
 class SoundEvent
 {
     public DateTime Time = DateTime.Now;
-    public uint Pid;
-    public string Title, Detail, Path;
+    public uint Pid; // 0 = системный звук
+    public string App, Process, Path, ActiveWindow;
+    public List<string> Parents = new List<string>();
+
+    // Текст собирается при показе, чтобы история тоже переводилась при смене языка.
+    public string Title { get { return Pid == 0 ? Language.Text("system_sound") : App ?? Process ?? Language.Text("process_exited"); } }
+    public string Detail
+    {
+        get
+        {
+            if (Pid == 0) return Language.Text("active_window") + ": " + (ActiveWindow ?? Language.Text("process_exited"));
+            var s = (Process ?? Language.Text("process_exited")) + ", PID " + Pid;
+            return Parents.Count == 0 ? s : s + "\n" + Language.Text("started_by") + ": " + string.Join(" \u2190 ", Parents);
+        }
+    }
 }
 
+static class Settings
+{
+    const string Key = @"HKEY_CURRENT_USER\Software\whrsnd";
+    public static string Get(string name, string fallback) { return Registry.GetValue(Key, name, null) as string ?? fallback; }
+    public static void Set(string name, string value) { Registry.SetValue(Key, name, value); }
+}
+
+// Языковой пакет = lang\<код культуры>.ini рядом с программой, строки "ключ=значение" в UTF-8.
+// Отсутствующие и испорченные строки берутся из английского пакета, встроенного в exe при сборке.
+class Language
+{
+    static readonly Dictionary<string, string> English = ReadBuiltIn();
+    public static readonly List<Language> All = LoadAll(Path.Combine(Path.GetDirectoryName(typeof(Language).Assembly.Location), "lang"));
+    static Language current = Choose();
+
+    public readonly string Code;
+    readonly Dictionary<string, string> strings;
+
+    public Language(string code, Dictionary<string, string> strings) { Code = code; this.strings = strings; }
+
+    public string Name { get { return strings.ContainsKey("name") ? strings["name"] : Code; } }
+    public string this[string key] { get { string v; return strings.TryGetValue(key, out v) || English.TryGetValue(key, out v) ? v : key; } }
+    public IEnumerable<string> Missing { get { return English.Keys.Except(strings.Keys); } }
+
+    public static string Text(string key) { return current[key]; }
+    public static bool IsEnglish { get { return current.Code == "en"; } }
+
+    public static bool RightToLeft
+    {
+        get
+        {
+            try { return CultureInfo.GetCultureInfo(current.Code).TextInfo.IsRightToLeft; }
+            catch (CultureNotFoundException) { return false; }
+        }
+    }
+
+    // "" = как в системе
+    public static string Mode
+    {
+        get { return Settings.Get("Language", ""); }
+        set { Settings.Set("Language", value); current = Choose(); }
+    }
+
+    static Language Choose() { return Find(Mode) ?? ForCulture(CultureInfo.CurrentUICulture); }
+
+    static Language Find(string code) { return All.Find(l => l.Code.Equals(code, StringComparison.OrdinalIgnoreCase)); }
+
+    // pt-BR -> pt -> английский
+    public static Language ForCulture(CultureInfo c)
+    {
+        for (; c.Name != ""; c = c.Parent)
+        {
+            var found = Find(c.Name);
+            if (found != null) return found;
+        }
+        return Find("en");
+    }
+
+    public static Dictionary<string, string> Parse(string text)
+    {
+        var result = new Dictionary<string, string>();
+        foreach (var raw in text.Split('\n'))
+        {
+            var line = raw.Trim();
+            int eq = line.IndexOf('=');
+            if (line.StartsWith("#") || eq < 1) continue;
+            var value = line.Substring(eq + 1).Trim();
+            // пусто, битая кодировка или явно не подпись меню
+            if (value == "" || value.Contains("\uFFFD") || value.Length > 200) continue;
+            result[line.Substring(0, eq).Trim()] = value;
+        }
+        return result;
+    }
+
+    static Dictionary<string, string> ReadBuiltIn()
+    {
+        using (var r = new StreamReader(typeof(Language).Assembly.GetManifestResourceStream("en.ini"))) return Parse(r.ReadToEnd());
+    }
+
+    static List<Language> LoadAll(string dir)
+    {
+        var all = new List<Language>();
+        if (Directory.Exists(dir))
+            foreach (var file in Directory.GetFiles(dir, "*.ini"))
+                try { all.Add(new Language(Path.GetFileNameWithoutExtension(file), Parse(File.ReadAllText(file)))); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+        if (!all.Any(l => l.Code.Equals("en", StringComparison.OrdinalIgnoreCase))) all.Add(new Language("en", English));
+        return all.OrderBy(l => l.Name, StringComparer.InvariantCultureIgnoreCase).ToList();
+    }
+}
 static class Program
 {
     const int HistorySize = 10;
     static readonly List<SoundEvent> History = new List<SoundEvent>();
-    static bool paused;
+    static bool paused, restart;
+    static NotifyIcon tray;
 
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
@@ -44,7 +150,8 @@ static class Program
             Icon icon;
             using (var ico = typeof(Program).Assembly.GetManifestResourceStream("whrsnd.ico"))
                 icon = new Icon(ico, SystemInformation.SmallIconSize);
-            var tray = new NotifyIcon { Icon = icon, Text = "whrsnd: кто издал звук", ContextMenuStrip = menu, Visible = true };
+            tray = new NotifyIcon { Icon = icon, ContextMenuStrip = menu, Visible = true };
+            UpdateTip();
 
             var handle = popup.Handle; // создаём окно заранее, чтобы работал BeginInvoke
             Watcher.Start(ev => popup.BeginInvoke((Action)(() =>
@@ -54,8 +161,16 @@ static class Program
             })));
             Application.Run();
             tray.Dispose();
-            return 0;
         }
+        // Только после освобождения мьютекса, иначе новая копия решит, что она вторая.
+        if (restart) Process.Start(typeof(Program).Assembly.Location);
+        return 0;
+    }
+
+    static void UpdateTip()
+    {
+        var tip = "whrsnd: " + Language.Text("tray_tip");
+        tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip; // предел NotifyIcon
     }
 
     static void Remember(SoundEvent ev)
@@ -70,7 +185,7 @@ static class Program
         menu.Items.Clear();
         Theme.Apply(menu);
 
-        menu.Items.Add(new ToolStripMenuItem(History.Count == 0 ? "Звуков пока не было" : "Последние звуки") { Enabled = false });
+        menu.Items.Add(new ToolStripMenuItem(Language.Text(History.Count == 0 ? "no_sounds" : "recent_sounds")) { Enabled = false });
         foreach (var ev in History)
         {
             var path = ev.Path;
@@ -78,27 +193,41 @@ static class Program
             var item = new ToolStripMenuItem(text.Replace("&", "&&"));
             if (path != null)
             {
-                item.ToolTipText = path + "\nКлик: показать файл в папке";
+                item.ToolTipText = path + "\n" + Language.Text("show_in_folder");
                 item.Click += (s, e) => Process.Start("explorer.exe", "/select,\"" + path + "\"");
             }
             menu.Items.Add(item);
         }
         menu.Items.Add(new ToolStripSeparator());
 
-        var theme = new ToolStripMenuItem("Тема");
-        Theme.Apply(theme.DropDown);
-        foreach (var t in new[] { new[] { "system", "Системная" }, new[] { "light", "Светлая" }, new[] { "dark", "Тёмная" } })
-        {
-            var mode = t[0];
-            theme.DropDownItems.Add(new ToolStripMenuItem(t[1], null, (s, e) => Theme.Mode = mode) { Checked = Theme.Mode == mode });
-        }
-        menu.Items.Add(theme);
-        menu.Items.Add(new ToolStripMenuItem("Запускать вместе с Windows", null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
-        menu.Items.Add(new ToolStripMenuItem("Не показывать всплывашки", null, (s, e) => paused = !paused) { Checked = paused });
+        // Слово Language остаётся в любом языке, чтобы можно было вернуться из незнакомого.
+        var languages = new List<string[]> { new[] { "", Language.Text("language_system") } };
+        languages.AddRange(Language.All.Select(l => new[] { l.Code, l.Name }));
+        menu.Items.Add(Choice(Language.Text("language") + (Language.IsEnglish ? "" : " (Language)"), languages, Language.Mode,
+            v => { Language.Mode = v; UpdateTip(); }));
+        menu.Items.Add(Choice(Language.Text("theme"), new List<string[]> {
+            new[] { "system", Language.Text("theme_system") },
+            new[] { "light", Language.Text("theme_light") },
+            new[] { "dark", Language.Text("theme_dark") } }, Theme.Mode, v => Theme.Mode = v));
+        menu.Items.Add(new ToolStripMenuItem(Language.Text("autostart"), null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
+        menu.Items.Add(new ToolStripMenuItem(Language.Text("mute_popups"), null, (s, e) => paused = !paused) { Checked = paused });
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Выход", null, (s, e) => Application.Exit());
+        menu.Items.Add(Language.Text("restart"), null, (s, e) => { restart = true; Application.Exit(); });
+        menu.Items.Add(Language.Text("exit"), null, (s, e) => Application.Exit());
     }
 
+    // Подменю, где отмечен один вариант. options: { значение, подпись }
+    static ToolStripMenuItem Choice(string title, List<string[]> options, string current, Action<string> choose)
+    {
+        var menu = new ToolStripMenuItem(title);
+        Theme.Apply(menu.DropDown);
+        foreach (var o in options)
+        {
+            var value = o[0];
+            menu.DropDownItems.Add(new ToolStripMenuItem(o[1].Replace("&", "&&"), null, (s, e) => choose(value)) { Checked = value == current });
+        }
+        return menu;
+    }
     // Автозапуск = ярлык в папке автозагрузки.
     static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "whrsnd.lnk"); } }
 
@@ -111,14 +240,25 @@ static class Program
             dynamic link = shell.CreateShortcut(Shortcut);
             link.TargetPath = typeof(Program).Assembly.Location;
             link.Save();
-            if (!File.Exists(Shortcut)) throw new IOException("ярлык не появился в " + Shortcut);
+            if (!File.Exists(Shortcut)) throw new IOException(Language.Text("autostart_missing") + ": " + Shortcut);
         }
-        catch (Exception ex) { MessageBox.Show("Не удалось изменить автозапуск: " + ex.Message, "whrsnd"); }
+        catch (Exception ex) { MessageBox.Show(Language.Text("autostart_error") + ": " + ex.Message, "whrsnd"); }
     }
 
-    // Сами играем звук и проверяем, что поймали собственный процесс.
+    static bool LanguagesOk()
+    {
+        var broken = new Language("xx", Language.Parse("name=Test\nmusor\n=x\nexit=\ntheme=\uFFFD\nrestart=Again"));
+        return broken.Name == "Test" && broken["restart"] == "Again" && broken["exit"] == "Exit" && broken["theme"] == "Theme"
+            && Language.ForCulture(new CultureInfo("pt-BR")).Code == "pt"
+            && Language.ForCulture(new CultureInfo("zh-CN")).Code == "zh-Hans"
+            && Language.ForCulture(new CultureInfo("sv-SE")).Code == "en"
+            && Language.All.All(l => !l.Missing.Any());
+    }
+
+    // Код выхода: 0 = ок, 1 = не поймали собственный звук, 2 = ошибка в языках.
     static int SelfTest()
     {
+        if (!LanguagesOk()) return 2;
         var caught = new ManualResetEvent(false);
         uint me = (uint)Process.GetCurrentProcess().Id;
         Watcher.Start(ev => { if (ev.Pid == me) caught.Set(); });
@@ -131,13 +271,12 @@ static class Program
 
 static class Theme
 {
-    const string Key = @"HKEY_CURRENT_USER\Software\whrsnd";
     const string WindowsKey = @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
 
     public static string Mode // system, light, dark
     {
-        get { return Registry.GetValue(Key, "Theme", null) as string ?? "system"; }
-        set { Registry.SetValue(Key, "Theme", value); }
+        get { return Settings.Get("Theme", "system"); }
+        set { Settings.Set("Theme", value); }
     }
 
     static bool Dark
@@ -154,6 +293,7 @@ static class Theme
     {
         menu.Renderer = new MenuRenderer();
         menu.BackColor = Back;
+        menu.RightToLeft = Language.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
         Round(menu.Handle);
     }
 
@@ -241,6 +381,7 @@ class Popup : Form
         if (shown.Count > 4) shown.RemoveAt(0);
         BackColor = Theme.Back;
         label.ForeColor = Theme.Fore;
+        label.RightToLeft = Language.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
         label.Text = string.Join("\n\n", shown.Select(x => "\u266A " + x.Title + "\n" + x.Detail));
         if (!Visible) Show();
         var area = Screen.PrimaryScreen.WorkingArea;
@@ -361,27 +502,23 @@ static class Watcher
             // Windows не сообщает, кто попросил системный звук; активное окно - лучшая подсказка.
             uint fg;
             GetWindowThreadProcessId(GetForegroundWindow(), out fg);
-            return new SoundEvent { Title = "Системный звук Windows", Detail = "активное окно: " + NameOf(fg) };
+            return new SoundEvent { ActiveWindow = NameOf(fg) };
         }
-        var ev = new SoundEvent { Pid = pid, Path = PathOf(pid) };
-        ev.Title = NameOf(pid);
+        var ev = new SoundEvent { Pid = pid, Process = NameOf(pid), Path = PathOf(pid), Parents = Parents(pid) };
         if (ev.Path != null)
             try
             {
                 var d = FileVersionInfo.GetVersionInfo(ev.Path).FileDescription;
-                if (!string.IsNullOrWhiteSpace(d)) ev.Title = d.Trim();
+                if (!string.IsNullOrWhiteSpace(d)) ev.App = d.Trim();
             }
             catch (IOException) { }
-        ev.Detail = NameOf(pid) + ", PID " + pid;
-        var parents = Parents(pid);
-        if (parents.Count > 0) ev.Detail += "\nзапущен из: " + string.Join(" \u2190 ", parents);
         return ev;
     }
 
     static string NameOf(uint pid)
     {
         try { using (var p = Process.GetProcessById((int)pid)) return p.ProcessName; }
-        catch (Exception) { return "процесс уже завершился"; }
+        catch (Exception) { return null; } // процесс уже завершился
     }
 
     static string PathOf(uint pid)
