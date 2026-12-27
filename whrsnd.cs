@@ -123,6 +123,7 @@ class Language
         return all.OrderBy(l => l.Name, StringComparer.InvariantCultureIgnoreCase).ToList();
     }
 }
+
 static class Program
 {
     const int HistorySize = 10;
@@ -192,7 +193,8 @@ static class Program
     // Меню собирается заново при каждом открытии, поэтому галочки и тема всегда актуальны.
     static void Fill(ContextMenuStrip menu)
     {
-        menu.Items.Clear();
+        // Именно Dispose: Clear только убирает пункты, а окна подменю остаются жить до выхода из программы.
+        foreach (var old in menu.Items.Cast<ToolStripItem>().ToList()) old.Dispose();
         Theme.Apply(menu);
 
         menu.Items.Add(new ToolStripMenuItem(Language.Text(History.Count == 0 ? "no_sounds" : "recent_sounds")) { Enabled = false });
@@ -238,6 +240,7 @@ static class Program
         }
         return menu;
     }
+
     // Автозапуск = ярлык в папке автозагрузки.
     static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "whrsnd.lnk"); } }
 
@@ -396,9 +399,11 @@ class Popup : Form
         label.ForeColor = Theme.Fore;
         label.RightToLeft = Language.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
         label.Text = string.Join("\n\n", shown.Select(x => "\u266A " + x.Title + "\n" + x.Detail));
-        if (!Visible) Show();
+        // Место задаём до показа, иначе окошко мелькает там, где было в прошлый раз.
+        Size = PreferredSize;
         var area = Screen.PrimaryScreen.WorkingArea;
         Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        if (!Visible) Show();
         timer.Stop();
         timer.Start();
     }
