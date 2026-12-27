@@ -29,7 +29,7 @@ jobs:
 
       - name: Pack
         shell: pwsh
-        run: Compress-Archive whrsnd.exe, lang "whrsnd-$env:GITHUB_REF_NAME.zip"
+        run: Compress-Archive whrsnd.exe, lang, LICENSE "whrsnd-$env:GITHUB_REF_NAME.zip"
 
       - name: Publish
         shell: pwsh
