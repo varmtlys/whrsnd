@@ -16,6 +16,7 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 - **Light, dark and system themes** for the menu and the popup.
 - **Popup in any corner** — bottom right by default, change it in the menu.
 - **Start with Windows**, turn popups off, or restart the app from the menu.
+- **About** submenu — version, author, contacts and a link to this page.
 
 ![Tray menu in the dark theme with the language list](docs/menu-dark.png)
 
@@ -61,3 +62,7 @@ Good to know:
 Run `build.cmd`. It uses the C# compiler that ships with Windows, so there is nothing to install. Close the app first, otherwise the file is locked.
 
 `whrsnd.exe --test` plays a short sound and checks that the app catches itself. Exit code `0` means everything works, `1` means the sound was not detected, `2` means a language pack is incomplete.
+
+## License
+
+[MIT](LICENSE) © 2026 [Ildar Latypov](https://github.com/varmtlys) &lt;varmtlys@gmail.com&gt;

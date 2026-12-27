@@ -127,6 +127,7 @@ class Language
 static class Program
 {
     const int HistorySize = 10;
+    const string Repo = "https://github.com/varmtlys/whrsnd";
     static readonly List<SoundEvent> History = new List<SoundEvent>();
     static bool paused, restart;
     static NotifyIcon tray;
@@ -227,8 +228,26 @@ static class Program
         menu.Items.Add(new ToolStripMenuItem(Language.Text("autostart"), null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
         menu.Items.Add(new ToolStripMenuItem(Language.Text("mute_popups"), null, (s, e) => paused = !paused) { Checked = paused });
         menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(Choice(Language.Text("about"), new List<string[]> {
+            new[] { Repo + "/releases", "whrsnd " + Version() },
+            new[] { "https://github.com/varmtlys", "Ildar Latypov" },
+            new[] { "mailto:varmtlys@gmail.com", "varmtlys@gmail.com" },
+            new[] { Repo, "github.com/varmtlys/whrsnd" },
+            new[] { Repo + "/blob/HEAD/LICENSE", "MIT License" } }, null, Open));
         menu.Items.Add(Language.Text("restart"), null, (s, e) => { restart = true; Application.Exit(); });
         menu.Items.Add(Language.Text("exit"), null, (s, e) => Application.Exit());
+    }
+
+    // Записывается при сборке из git-тега (build.cmd).
+    static string Version()
+    {
+        using (var r = new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("version.txt"))) return r.ReadToEnd().Trim();
+    }
+
+    static void Open(string url)
+    {
+        try { Process.Start(url); }
+        catch (System.ComponentModel.Win32Exception ex) { MessageBox.Show(url + "\n" + ex.Message, "whrsnd"); } // например, нет почтовой программы
     }
 
     // Подменю, где отмечен один вариант. options: { значение, подпись }
