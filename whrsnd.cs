@@ -131,6 +131,7 @@ static class Program
     static readonly List<SoundEvent> History = new List<SoundEvent>();
     static bool paused, restart;
     static NotifyIcon tray;
+    static Popup popup;
 
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
@@ -146,7 +147,7 @@ static class Program
             SetProcessDPIAware();
             Application.EnableVisualStyles();
 
-            var popup = new Popup();
+            popup = new Popup();
             var menu = new ContextMenuStrip();
             menu.Opening += (s, e) => { e.Cancel = false; Fill(menu); };
             tray = new NotifyIcon { ContextMenuStrip = menu, Icon = TrayIcon(Theme.LightTaskbar), Visible = true };
@@ -224,7 +225,7 @@ static class Program
             new[] { "dark", Language.Text("theme_dark") } }, Theme.Mode, v => Theme.Mode = v));
         menu.Items.Add(Choice(Language.Text("popup_corner"),
             new[] { "top_left", "top_right", "bottom_left", "bottom_right" }.Select(c => new[] { c, Language.Text("corner_" + c) }).ToList(),
-            Popup.Corner, v => Popup.Corner = v));
+            Popup.Corner, v => { Popup.Corner = v; popup.Preview(); }));
         menu.Items.Add(new ToolStripMenuItem(Language.Text("autostart"), null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
         menu.Items.Add(new ToolStripMenuItem(Language.Text("mute_popups"), null, (s, e) => paused = !paused) { Checked = paused });
         menu.Items.Add(new ToolStripSeparator());
@@ -423,10 +424,22 @@ class Popup : Form
     {
         shown.Add(ev);
         if (shown.Count > 4) shown.RemoveAt(0);
+        Display(string.Join("\n\n", shown.Select(x => "\u266A " + x.Title + "\n" + x.Detail)));
+    }
+
+    // Пример на новом месте сразу после выбора угла.
+    public void Preview()
+    {
+        shown.Clear();
+        Display("\u266A " + Language.Text("popup_corner") + "\n" + Language.Text("corner_" + Corner));
+    }
+
+    void Display(string text)
+    {
         BackColor = Theme.Back;
         label.ForeColor = Theme.Fore;
         label.RightToLeft = Language.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
-        label.Text = string.Join("\n\n", shown.Select(x => "\u266A " + x.Title + "\n" + x.Detail));
+        label.Text = text;
         // Место задаём до показа, иначе окошко мелькает там, где было в прошлый раз.
         Size = PreferredSize;
         var area = Screen.PrimaryScreen.WorkingArea;

@@ -14,7 +14,7 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 - **Skips passthrough apps** — FxSound replays the sound of other apps, so it is never reported as the source.
 - **Speaks 20 languages** — follows the Windows language, or pick one in the menu.
 - **Light, dark and system themes** for the menu and the popup.
-- **Popup in any corner** — bottom right by default, change it in the menu.
+- **Popup in any corner** — bottom right by default; pick another one in the menu and a sample popup shows up there.
 - **Start with Windows**, turn popups off, or restart the app from the menu.
 - **About** submenu — version, author, contacts and a link to this page.
 
