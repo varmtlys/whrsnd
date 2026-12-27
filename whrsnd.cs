@@ -221,6 +221,9 @@ static class Program
             new[] { "system", Language.Text("theme_system") },
             new[] { "light", Language.Text("theme_light") },
             new[] { "dark", Language.Text("theme_dark") } }, Theme.Mode, v => Theme.Mode = v));
+        menu.Items.Add(Choice(Language.Text("popup_corner"),
+            new[] { "top_left", "top_right", "bottom_left", "bottom_right" }.Select(c => new[] { c, Language.Text("corner_" + c) }).ToList(),
+            Popup.Corner, v => Popup.Corner = v));
         menu.Items.Add(new ToolStripMenuItem(Language.Text("autostart"), null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
         menu.Items.Add(new ToolStripMenuItem(Language.Text("mute_popups"), null, (s, e) => paused = !paused) { Checked = paused });
         menu.Items.Add(new ToolStripSeparator());
@@ -389,6 +392,12 @@ class Popup : Form
         }
     }
 
+    public static string Corner // top_left, top_right, bottom_left, bottom_right
+    {
+        get { return Settings.Get("Corner", "bottom_right"); }
+        set { Settings.Set("Corner", value); }
+    }
+
     void Clear() { timer.Stop(); shown.Clear(); Hide(); }
 
     public void Add(SoundEvent ev)
@@ -402,7 +411,8 @@ class Popup : Form
         // Место задаём до показа, иначе окошко мелькает там, где было в прошлый раз.
         Size = PreferredSize;
         var area = Screen.PrimaryScreen.WorkingArea;
-        Location = new Point(area.Right - Width - 16, area.Bottom - Height - 16);
+        Location = new Point(Corner.EndsWith("left") ? area.Left + 16 : area.Right - Width - 16,
+            Corner.StartsWith("top") ? area.Top + 16 : area.Bottom - Height - 16);
         if (!Visible) Show();
         timer.Stop();
         timer.Start();
