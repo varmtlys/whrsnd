@@ -25,6 +25,8 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 
 ## Install
 
+You need Windows 10 or 11 and nothing else: the .NET Framework 4.5 or later that the app runs on is already part of Windows.
+
 1. Download the zip from [Releases](https://github.com/varmtlys/whrsnd/releases/latest) and unpack it anywhere.
 2. Run `whrsnd.exe`. The icon appears in the tray, possibly behind the `^` arrow.
 
@@ -32,7 +34,7 @@ Keep the `lang` folder next to `whrsnd.exe`: without it only English is availabl
 
 The update check is the only time the app goes online by itself: it asks GitHub for the number of the latest release and sends nothing about you or your sounds. An update replaces `whrsnd.exe` and the bundled language packs; settings and packs you added stay.
 
-The archive ending in `-asm` holds the same app written in x64 assembler. It takes about 4 MB of memory instead of 26 and uses the native Windows menu. Settings and language packs are shared, so you can switch between the two at any time.
+The archive ending in `-asm` holds the same app written in x64 assembler. It needs nothing but Windows itself, not even .NET (updating from the app takes Windows 10 version 1803 or later). It takes about 4 MB of memory instead of 26 and uses the native Windows menu. Settings and language packs are shared, so you can switch between the two at any time.
 
 ## Adding a language
 
