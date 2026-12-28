@@ -25,6 +25,8 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 
 ## Install
 
+You need Windows 10 or 11 and nothing else: this version does not even use .NET. Updating from the app takes Windows 10 version 1803 or later.
+
 1. Download the zip from [Releases](https://github.com/varmtlys/whrsnd/releases/latest) and unpack it anywhere.
 2. Run `whrsnd.exe`. The icon appears in the tray, possibly behind the `^` arrow.
 
