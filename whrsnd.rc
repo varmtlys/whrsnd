@@ -1,0 +1,6 @@
+1 ICON "whrsnd.ico"
+2 ICON "tray-white.ico"
+3 ICON "tray-black.ico"
+10 RCDATA "lang\\en.ini"
+11 RCDATA "version.txt"
+1 24 "whrsnd.manifest"

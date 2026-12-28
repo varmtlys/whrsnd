@@ -59,7 +59,9 @@ Good to know:
 
 ## Build
 
-Run `build.cmd`. It uses the C# compiler that ships with Windows, so there is nothing to install. Close the app first, otherwise the file is locked.
+This branch holds the version written in x64 assembler (`whrsnd.asm`). The C# version lives in the [`dev`](https://github.com/varmtlys/whrsnd/tree/dev) branch.
+
+Run `build.cmd`. It needs Visual Studio or its Build Tools with the C++ x64 component, which includes the MASM assembler. Close the app first, otherwise the file is locked.
 
 `whrsnd.exe --test` plays a short sound and checks that the app catches itself. Exit code `0` means everything works, `1` means the sound was not detected, `2` means a language pack is incomplete.
 
