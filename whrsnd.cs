@@ -6,9 +6,13 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
+using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -127,9 +131,9 @@ class Language
 static class Program
 {
     const int HistorySize = 10;
-    const string Repo = "https://github.com/varmtlys/whrsnd";
+    public const string Repo = "https://github.com/varmtlys/whrsnd";
     static readonly List<SoundEvent> History = new List<SoundEvent>();
-    static bool paused, restart;
+    static bool paused, restarting;
     static NotifyIcon tray;
     static Popup popup;
 
@@ -165,11 +169,12 @@ static class Program
                 Remember(ev);
                 if (!paused) popup.Add(ev);
             })));
+            Updater.Start();
             Application.Run();
             tray.Dispose();
         }
         // Только после освобождения мьютекса, иначе новая копия решит, что она вторая.
-        if (restart) Process.Start(typeof(Program).Assembly.Location);
+        if (restarting) Process.Start(typeof(Program).Assembly.Location);
         return 0;
     }
 
@@ -228,19 +233,25 @@ static class Program
             Popup.Corner, v => { Popup.Corner = v; popup.Preview(); }));
         menu.Items.Add(new ToolStripMenuItem(Language.Text("autostart"), null, (s, e) => ToggleAutostart()) { Checked = File.Exists(Shortcut) });
         menu.Items.Add(new ToolStripMenuItem(Language.Text("mute_popups"), null, (s, e) => paused = !paused) { Checked = paused });
+        menu.Items.Add(Choice(Language.Text("updates"), new List<string[]> {
+            new[] { "now", Language.Text("update_now") },
+            new[] { "days", Language.Text("update_period") + ": " + Updater.Days } }, null,
+            v => { if (v == "now") Updater.Check(true); else Updater.AskDays(); }));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(Choice(Language.Text("about"), new List<string[]> {
-            new[] { Repo + "/releases", "whrsnd " + Version() },
+            new[] { Repo + "/releases", "whrsnd " + Version() + " (C#)\u200E" },
             new[] { "https://github.com/varmtlys", "Ildar Latypov" },
             new[] { "mailto:varmtlys@gmail.com", "varmtlys@gmail.com" },
             new[] { Repo, "github.com/varmtlys/whrsnd" },
             new[] { Repo + "/blob/HEAD/LICENSE", "MIT License" } }, null, Open));
-        menu.Items.Add(Language.Text("restart"), null, (s, e) => { restart = true; Application.Exit(); });
+        menu.Items.Add(Language.Text("restart"), null, (s, e) => Restart());
         menu.Items.Add(Language.Text("exit"), null, (s, e) => Application.Exit());
     }
 
+    public static void Restart() { restarting = true; Application.Exit(); }
+
     // Записывается при сборке из git-тега (build.cmd).
-    static string Version()
+    public static string Version()
     {
         using (var r = new StreamReader(typeof(Program).Assembly.GetManifestResourceStream("version.txt"))) return r.ReadToEnd().Trim();
     }
@@ -248,7 +259,7 @@ static class Program
     static void Open(string url)
     {
         try { Process.Start(url); }
-        catch (System.ComponentModel.Win32Exception ex) { MessageBox.Show(url + "\n" + ex.Message, "whrsnd"); } // например, нет почтовой программы
+        catch (System.ComponentModel.Win32Exception ex) { Dialog.Say(url + "\n" + ex.Message); } // например, нет почтовой программы
     }
 
     // Подменю, где отмечен один вариант. options: { значение, подпись }
@@ -278,7 +289,7 @@ static class Program
             link.Save();
             if (!File.Exists(Shortcut)) throw new IOException(Language.Text("autostart_missing") + ": " + Shortcut);
         }
-        catch (Exception ex) { MessageBox.Show(Language.Text("autostart_error") + ": " + ex.Message, "whrsnd"); }
+        catch (Exception ex) { Dialog.Say(Language.Text("autostart_error") + ": " + ex.Message); }
     }
 
     static bool LanguagesOk()
@@ -291,10 +302,11 @@ static class Program
             && Language.All.All(l => !l.Missing.Any());
     }
 
-    // Код выхода: 0 = ок, 1 = не поймали собственный звук, 2 = ошибка в языках.
+    // Код выхода: 0 = ок, 1 = не поймали собственный звук, 2 = ошибка в языках, 3 = ошибка в сравнении версий.
     static int SelfTest()
     {
         if (!LanguagesOk()) return 2;
+        if (!Updater.VersionsOk()) return 3;
         var caught = new ManualResetEvent(false);
         uint me = (uint)Process.GetCurrentProcess().Id;
         Watcher.Start(ev => { if (ev.Pid == me) caught.Set(); });
@@ -302,6 +314,202 @@ static class Program
         using (var p = new System.Media.SoundPlayer(Environment.ExpandEnvironmentVariables(@"%WINDIR%\Media\ding.wav")))
             p.PlaySync();
         return caught.WaitOne(2000) ? 0 : 1;
+    }
+}
+
+// Последняя версия узнаётся по перенаправлению releases/latest -> releases/tag/vX.Y, архив берётся из того же релиза.
+static class Updater
+{
+    static readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 60 * 1000 };
+    static bool busy;
+
+    static string Exe { get { return typeof(Program).Assembly.Location; } }
+
+    public static int Days // 0 = не проверять
+    {
+        get { int d; return int.TryParse(Settings.Get("UpdateDays", ""), out d) && d >= 0 && d <= 365 ? d : 7; }
+        set { Settings.Set("UpdateDays", value.ToString()); }
+    }
+
+    static int Today { get { return (int)(DateTime.UtcNow.ToFileTimeUtc() / TimeSpan.TicksPerDay); } }
+
+    static bool Due
+    {
+        get
+        {
+            int last;
+            int.TryParse(Settings.Get("UpdateChecked", ""), out last);
+            return Days > 0 && (Today - last >= Days || Today < last); // часы могли перевести назад
+        }
+    }
+
+    // Через минуту после запуска, потом раз в час: если сети не было, попробуем снова.
+    public static void Start()
+    {
+        timer.Tick += (s, e) =>
+        {
+            timer.Interval = 60 * 60 * 1000;
+            try { File.Delete(Exe + ".old"); } // осталась от прошлого обновления
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (Due) Check(false);
+        };
+        timer.Start();
+    }
+
+    // Сама проверка молчит, если сети нет или обновлять нечего; по просьбе пользователя отвечает всегда.
+    public static async void Check(bool answer)
+    {
+        if (busy) return;
+        busy = true;
+        try
+        {
+            var tag = await Task.Run(() => Latest());
+            Settings.Set("UpdateChecked", Today.ToString());
+            if (Number(tag) <= Number(Program.Version()))
+            {
+                if (answer) Dialog.Say(Language.Text("update_latest") + ": " + Program.Version());
+                return;
+            }
+            answer = true;
+            var build = Ask(tag);
+            if (build == null) return;
+            await Task.Run(() => Install(tag, build));
+            Program.Restart();
+        }
+        catch (Exception ex) { if (answer) Dialog.Say(Language.Text("update_error") + ": " + ex.GetBaseException().Message); }
+        finally { busy = false; }
+    }
+
+    // -> окончание имени архива или null, если обновлять не нужно
+    static string Ask(string tag)
+    {
+        var cs = Dialog.Button("C#\u200E", DialogResult.Yes); // без \u200E в арабском выйдет "#C"
+        var asm = Dialog.Button("asm", DialogResult.No);
+        var later = Dialog.Button(Language.Text("update_later"), DialogResult.Cancel);
+        using (var d = new Dialog("whrsnd " + Program.Version() + " \u2192 " + tag + "\n" + Language.Text("update_found"), cs, asm, later) { AcceptButton = cs })
+            switch (d.ShowDialog())
+            {
+                case DialogResult.Yes: return "";
+                case DialogResult.No: return "-asm";
+                default: return null;
+            }
+    }
+
+    public static void AskDays()
+    {
+        if (busy) return;
+        busy = true;
+        var days = new TextBox { Text = Days.ToString(), MaxLength = 3, Width = 76, Anchor = AnchorStyles.None, BackColor = Theme.Back, ForeColor = Theme.Fore };
+        days.KeyPress += (s, e) => e.Handled = !char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9');
+        var ok = Dialog.Button("OK", DialogResult.OK);
+        using (var d = new Dialog(Language.Text("update_period") + " (" + Language.Text("update_never") + ")", days, ok) { AcceptButton = ok })
+        {
+            int number;
+            if (d.ShowDialog() == DialogResult.OK && int.TryParse(days.Text, out number) && number >= 0) Days = Math.Min(number, 365);
+        }
+        busy = false;
+    }
+
+    static string Latest()
+    {
+        ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2, сам .NET 4 его не включает
+        var request = (HttpWebRequest)WebRequest.Create(Program.Repo + "/releases/latest");
+        request.Method = "HEAD";
+        request.AllowAutoRedirect = false;
+        request.UserAgent = "whrsnd";
+        string tag;
+        using (var response = request.GetResponse()) tag = Path.GetFileName(response.Headers["Location"] ?? "");
+        // Тег попадает в адрес архива, поэтому ничего, кроме номера версии, не принимаем.
+        if (!Regex.IsMatch(tag, @"^v\d{1,4}(\.\d{1,4}){1,2}\z")) throw new IOException("releases/latest");
+        return tag;
+    }
+
+    // "v0.6.1-2-gabc" -> 0.6.1; всё непонятное считается самой старой версией
+    static Version Number(string version)
+    {
+        var m = Regex.Match(version, @"^v(\d{1,4})\.(\d{1,4})(?:\.(\d{1,4}))?");
+        return m.Success ? new Version(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), m.Groups[3].Success ? int.Parse(m.Groups[3].Value) : 0) : new Version(0, 0, 0);
+    }
+
+    public static bool VersionsOk()
+    {
+        return Number("v0.10") > Number("v0.9") && Number("v1.0") > Number("v0.99.9") && Number("v0.6.1") > Number("v0.6")
+            && Number("v0.6-2-gabc-dirty") == Number("v0.6.0") && Number("dev") < Number("v0.1");
+    }
+
+    // Работающий exe нельзя перезаписать, но можно переименовать. Он уходит в .old последним шагом, когда новый уже распакован.
+    static void Install(string tag, string build)
+    {
+        var dir = Path.GetDirectoryName(Exe);
+        var file = Path.Combine(dir, "whrsnd-update.zip"); // рядом с программой: если туда нельзя писать, узнаем сразу
+        try
+        {
+            using (var web = new WebClient()) web.DownloadFile(Program.Repo + "/releases/download/" + tag + "/whrsnd-" + tag + build + ".zip", file);
+            using (var zip = ZipFile.OpenRead(file))
+            {
+                zip.GetEntry("whrsnd.exe").ExtractToFile(Exe + ".new", true);
+                foreach (var e in zip.Entries.Where(e => e.Name != "" && e.FullName != "whrsnd.exe"))
+                {
+                    var to = Path.GetFullPath(Path.Combine(dir, e.FullName));
+                    if (!to.StartsWith(dir.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) throw new IOException(e.FullName);
+                    Directory.CreateDirectory(Path.GetDirectoryName(to));
+                    e.ExtractToFile(to, true);
+                }
+            }
+            File.Delete(Exe + ".old");
+            File.Move(Exe, Exe + ".old");
+            try { File.Move(Exe + ".new", Exe); }
+            catch { File.Move(Exe + ".old", Exe); throw; }
+        }
+        finally
+        {
+            File.Delete(file);
+            File.Delete(Exe + ".new");
+        }
+    }
+}
+
+// Окно с вопросом: текст и ряд элементов под ним. Крестик и Esc = отказ.
+class Dialog : Form
+{
+    public Dialog(string text, params Control[] row)
+    {
+        Text = "whrsnd";
+        Icon = Icon.ExtractAssociatedIcon(typeof(Program).Assembly.Location);
+        Font = new Font("Segoe UI", 10);
+        FormBorderStyle = FormBorderStyle.FixedDialog;
+        MaximizeBox = MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        TopMost = KeyPreview = true;
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        Padding = new Padding(12);
+        BackColor = Theme.Back;
+        ForeColor = Theme.Fore;
+        RightToLeft = Language.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
+        RightToLeftLayout = true;
+        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) Close(); };
+
+        var line = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
+        foreach (var c in row) c.HandleCreated += (s, e) => Theme.Apply((Control)s);
+        line.Controls.AddRange(row);
+        var all = new FlowLayoutPanel { AutoSize = true, WrapContents = false, FlowDirection = FlowDirection.TopDown, Dock = DockStyle.Fill };
+        all.Controls.Add(new Label { Text = text, AutoSize = true, MaximumSize = new Size(420, 0), UseMnemonic = false });
+        all.Controls.Add(line);
+        Controls.Add(all);
+        Theme.TitleBar(Handle);
+    }
+
+    public static void Say(string text)
+    {
+        var ok = Button("OK", DialogResult.OK);
+        using (var d = new Dialog(text, ok) { AcceptButton = ok }) d.ShowDialog();
+    }
+
+    public static Button Button(string text, DialogResult result)
+    {
+        return new Button { Text = text, DialogResult = result, AutoSize = true, Size = new Size(88, 28), FlatStyle = FlatStyle.System, UseMnemonic = false };
     }
 }
 
@@ -343,6 +551,19 @@ static class Theme
         DwmSetWindowAttribute(window, 33, ref round, 4);
     }
 
+    public static void TitleBar(IntPtr window)
+    {
+        int dark = Dark ? 1 : 0;
+        DwmSetWindowAttribute(window, 20, ref dark, 4);
+    }
+
+    // Кнопки и поля рисует сама Windows (в Windows 11 они скруглённые), но тёмными делает только по просьбе.
+    public static void Apply(Control control)
+    {
+        if (Dark) SetWindowTheme(control.Handle, control is TextBox ? "DarkMode_CFD" : "DarkMode_Explorer", null);
+    }
+
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h, string app, string ids);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
 }
 
