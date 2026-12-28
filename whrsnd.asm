@@ -1,5 +1,6 @@
 ; whrsnd на ассемблере x64 (MASM): сидит в трее и показывает, какое приложение издало звук.
-; Сборка: build.cmd. Проверка: whrsnd.exe --test (код выхода 0 = ок, 1 = не поймали звук, 2 = ошибка в языках).
+; Сборка: build.cmd. Проверка: whrsnd.exe --test (код выхода 0 = ок, 1 = не поймали звук, 2 = ошибка в языках,
+; 3 = ошибка в сравнении версий).
 ; Поведение повторяет whrsnd.cs из ветки dev; меню здесь родное, Windows сама рисует его тему.
 OPTION CASEMAP:NONE
 
@@ -13,6 +14,8 @@ includelib dwmapi.lib
 includelib version.lib
 includelib winmm.lib
 includelib comctl32.lib
+includelib uxtheme.lib
+includelib wininet.lib
 
 ; ============ Макросы ============
 
@@ -180,6 +183,19 @@ wstr MACRO label_, text
     DW 0
 ENDM
 
+; то же, но ~ означает %, который MASM иначе принимает за своё
+wfmt MACRO label_, text
+    label_ LABEL WORD
+    FORC c, <text>
+        IFIDN <c>, <~>
+            DW '%'
+        ELSE
+            DW "&c"
+        ENDIF
+    ENDM
+    DW 0
+ENDM
+
 guid MACRO label_, a, b, c, d:VARARG
     label_ DD a
     DW b, c
@@ -200,8 +216,11 @@ REFRESH_MS   EQU 2000       ; как часто искать новые устр
 
 WM_SOUND     EQU 8001h
 WM_TRAY      EQU 8002h
+WM_CHECKED   EQU 8003h
+WM_INSTALLED EQU 8004h
 TIMER_POPUP  EQU 1
 TIMER_TIP    EQU 2
+TIMER_UPDATE EQU 3
 
 ID_HISTORY   EQU 100
 ID_LANG      EQU 200
@@ -209,9 +228,25 @@ ID_THEME     EQU 400
 ID_CORNER    EQU 410
 ID_AUTOSTART EQU 420
 ID_MUTE      EQU 421
+ID_UPDATE    EQU 422
+ID_DAYS      EQU 423
 ID_ABOUT     EQU 430
 ID_RESTART   EQU 440
 ID_EXIT      EQU 441
+
+; Окна с вопросами, номера те же, что в whrsnd.rc
+DLG_DAYS     EQU 100
+DLG_BUILD    EQU 101
+DLG_TEXT     EQU 102
+IDC_TEXT     EQU 1000
+IDC_DAYS     EQU 1001
+IDC_CS       EQU 1010
+IDC_ASM      EQU 1011
+DAYS_BASE    EQU 10000      ; ответ окна DLG_DAYS = DAYS_BASE + число дней
+MAX_DAYS     EQU 365
+
+INET_FLAGS   EQU 84080300h  ; без кэша, cookie и вопросов от WinINet
+NO_REDIRECT  EQU 200000h
 
 NAME_LEN     EQU 120
 
@@ -289,6 +324,14 @@ defkey corner_top_left
 defkey corner_top_right
 defkey corner_bottom_left
 defkey corner_bottom_right
+defkey updates
+defkey update_now
+defkey update_period
+defkey update_never
+defkey update_found
+defkey update_later
+defkey update_latest
+defkey update_error
 defkey about
 defkey restart
 defkey exit
@@ -322,6 +365,23 @@ wstr sTopLeft, <top_left>
 wstr sTopRight, <top_right>
 wstr sBottomLeft, <bottom_left>
 wstr sBottomRight, <bottom_right>
+wstr sUpdateDays, <UpdateDays>
+wstr sUpdateChecked, <UpdateChecked>
+wstr sAsm, <-asm>
+wstr sTar, <\tar.exe>
+wstr sTarExe, <tar -xf ../whrsnd-update.zip whrsnd.exe>
+wstr sTarRest, <tar -xf whrsnd-update.zip --exclude whrsnd.exe>
+wstr sWininet, <wininet.dll>
+wstr sDarkMode, <DarkMode_Explorer>
+wstr sDarkEdit, <DarkMode_CFD>
+wstr sDev, <dev>
+wstr sV09, <v0.9>
+wstr sV010, <v0.10>
+wstr sV0999, <v0.99.9>
+wstr sV10, <v1.0>
+wstr sV06, <v0.6>
+wstr sV060, <v0.6-2-gabc-dirty>
+wstr sV061, <v0.6.1>
 wstr sTest, <--test>
 wstr sLangDir, <\lang\>
 wstr sIniMask, <*.ini>
@@ -357,7 +417,17 @@ sArrow    DW ' ',2190h,' ',0
 sBlank    DW 10,10,0
 sDing     DW '%','W','I','N','D','I','R','%','\','M','e','d','i','a','\','d','i','n','g','.','w','a','v',0
 fTip      DW 'w','h','r','s','n','d',':',' ','%','s',0
-fVersion  DW 'w','h','r','s','n','d',' ','%','s',0
+fVersion  DW 'w','h','r','s','n','d',' ','%','s',' ','(','a','s','m',')',200Eh,0      ; 200Eh держит скобку на месте в арабском
+wfmt fNumber, <~u>
+wfmt fItemNumber, <~s: ~u>
+wfmt fBrackets, <~s (~s)>
+wfmt fLatest, <~s/releases/latest>
+wfmt fDownload, <~s/releases/download/~s/whrsnd-~s~s.zip>
+wfmt fUpdZip, <~swhrsnd-update.zip>
+wfmt fUpdTemp, <~swhrsnd-update>
+wfmt fUpdNew, <~swhrsnd-update\whrsnd.exe>
+wfmt fUpdOld, <~s.old>
+fFound    DW 'w','h','r','s','n','d',' ','%','s',' ',2192h,' ','%','s',10,'%','s',0
 fHistory  DW '%','0','2','u',':','%','0','2','u',':','%','0','2','u',' ',' ',' ','%','s',' ',' ','(','%','s',')',0
 fColon    DW '%','s',':',' ','%','s',0
 fColon3   DW '%','s',':',' ','%','s',':',' ','%','s',0
@@ -444,6 +514,8 @@ hCaught    QWORD ?
 pSetMode   QWORD ?
 pFlush     QWORD ?
 curPack    QWORD ?
+hInet      QWORD ?              ; только для потока обновления
+hBack      QWORD ?              ; фон открытого окна с вопросом
 english    QWORD KEY_COUNT DUP (?)
 brokenStrs QWORD KEY_COUNT DUP (?)
 order      QWORD MAX_PACKS DUP (?)      ; пакеты по алфавиту
@@ -459,6 +531,7 @@ tipId      DWORD ?
 rtl        DWORD ?
 paused     DWORD ?
 restarting DWORD ?
+busy       DWORD ?              ; идёт обновление или открыто окно с вопросом
 testPid    DWORD ?              ; не 0 = самопроверка
 wmTaskbar  DWORD ?
 colBack    DWORD ?
@@ -480,6 +553,16 @@ filePath   WORD 1400 DUP (?)
 lnkPath    WORD 400 DUP (?)
 setBuf     WORD 64 DUP (?)
 versionText WORD 128 DUP (?)
+version    WORD 64 DUP (?)
+newTag     WORD 64 DUP (?)
+dialogText WORD 1100 DUP (?)
+updDir     WORD 1024 DUP (?)            ; папка программы с \ на конце
+updZip     WORD 1100 DUP (?)
+updTemp    WORD 1100 DUP (?)
+updNew     WORD 1100 DUP (?)
+updOld     WORD 1100 DUP (?)
+urlBuf     WORD 1100 DUP (?)
+netBuf     BYTE 16384 DUP (?)
 errBuf     WORD 512 DUP (?)
 detailBuf  WORD 2100 DUP (?)
 joinBuf    WORD 2200 DUP (?)
@@ -601,10 +684,27 @@ ErrorText PROC FRAME
     begin
     mov ebx, ecx
     mov WORD PTR errBuf, 0
-    inv FormatMessageW, 1200h, 0, ebx, 0, ADDR errBuf, 512, 0
+    inv GetModuleHandleW, ADDR sWininet
+    inv FormatMessageW, 1AFFh, rax, ebx, 0, ADDR errBuf, 512, 0
+    test eax, eax
+    jnz done
+    inv wsprintfW, ADDR errBuf, ADDR fNumber, ebx
+done:
     lea rax, errBuf
     finish
 ErrorText ENDP
+
+; ecx = строка о том, что не удалось, edx = код ошибки
+ShowError PROC FRAME
+    begin
+    mov ebx, edx
+    call Tr
+    mov rsi, rax
+    inv ErrorText, ebx
+    inv wsprintfW, ADDR lineBuf, ADDR fColon, rsi, rax
+    call Say
+    finish
+ShowError ENDP
 
 ; rcx = UTF-8, edx = байт -> rax = строка UTF-16 в куче или 0
 Widen PROC FRAME
@@ -983,7 +1083,8 @@ LoadLanguages PROC FRAME
     inv ParsePack, rax, ADDR english
     inv ResourceText, 11
     inv Trim, rax
-    inv wsprintfW, ADDR versionText, ADDR fVersion, rax
+    inv lstrcpynW, ADDR version, rax, 64
+    inv wsprintfW, ADDR versionText, ADDR fVersion, ADDR version
 
     ; langDir = папка программы + \lang\
     inv lstrcpynW, ADDR langDir, ADDR exePath, 1024
@@ -1556,9 +1657,9 @@ Parents_ ENDP
 ; ============ Всплывашка ============
 ; Одно окошко в углу. Не системное уведомление: оно само издаёт звук.
 
-; Показывает popupText в выбранном углу
-Display PROC FRAME
-    begin 48
+; Цвета темы -> eax = 1, если она тёмная
+PickColors PROC FRAME
+    begin
     mov colBack, 0F9F9F9h
     mov colFore, 01B1B1Bh
     call ThemeDark
@@ -1567,6 +1668,13 @@ Display PROC FRAME
     mov colBack, 202020h
     mov colFore, 0FFFFFFh
 light:
+    finish
+PickColors ENDP
+
+; Показывает popupText в выбранном углу
+Display PROC FRAME
+    begin 48
+    call PickColors
     inv SetWindowTextW, hMain, ADDR popupText       ; для программ чтения с экрана
     ; размер по тексту
     mov QWORD PTR [rbp-16], 0
@@ -1901,6 +2009,18 @@ languageTitle:
     shl r14d, 3
     inv Tr, K_mute_popups
     inv AddItem, rbx, r14d, ID_MUTE, rax
+
+    inv CreatePopupMenu
+    mov rdi, rax
+    inv Tr, K_update_now
+    inv AddItem, rdi, 0, ID_UPDATE, rax
+    inv Tr, K_update_period
+    mov rsi, rax
+    call UpdateDays
+    inv wsprintfW, ADDR lineBuf, ADDR fItemNumber, rsi, eax
+    inv AddItem, rdi, 0, ID_DAYS, ADDR lineBuf
+    inv Tr, K_updates
+    inv AddItem, rbx, 10h, rdi, rax
     inv AppendMenuW, rbx, 800h, 0, 0
 
     ; о программе
@@ -1957,6 +2077,10 @@ OnCommand PROC FRAME
     je autostart
     cmp ebx, ID_MUTE
     je mute
+    cmp ebx, ID_UPDATE
+    je update
+    cmp ebx, ID_DAYS
+    je days
     cmp ebx, ID_RESTART
     jb openUrl
     jne quit
@@ -2005,6 +2129,14 @@ mute:
     xor paused, 1
     jmp done
 
+update:
+    inv StartCheck, 1
+    jmp done
+
+days:
+    call AskDays
+    jmp done
+
 openUrl:
     lea rax, aboutUrls
     mov rsi, [rax+rbx*8-ID_ABOUT*8]
@@ -2014,7 +2146,7 @@ openUrl:
     inv GetLastError                            ; например, нет почтовой программы
     inv ErrorText, eax
     inv wsprintfW, ADDR lineBuf, ADDR fTwoLines, rsi, rax
-    inv MessageBoxW, 0, ADDR lineBuf, ADDR sClass, 0
+    call Say
 done:
     finish
 OnCommand ENDP
@@ -2139,17 +2271,654 @@ release_:
     mov rsi, rax
     inv Tr, K_autostart_missing
     inv wsprintfW, ADDR lineBuf, ADDR fColon3, rsi, rax, ADDR lnkPath
-    jmp show
+    call Say
+    jmp done
 failed:
-    inv Tr, K_autostart_error
-    mov rsi, rax
-    inv ErrorText, ebx
-    inv wsprintfW, ADDR lineBuf, ADDR fColon, rsi, rax
-show:
-    inv MessageBoxW, 0, ADDR lineBuf, ADDR sClass, 0
+    inv ShowError, K_autostart_error, ebx
 done:
     finish
 ToggleAutostart ENDP
+
+; ============ Обновление ============
+; Последняя версия узнаётся по перенаправлению releases/latest -> releases/tag/vX.Y, архив берётся из того же релиза.
+
+; rcx = "v0.6.1-2-gabc" -> rax = число для сравнения (0 = не версия), rdx = где номер закончился
+VersionNumber PROC
+    xor eax, eax
+    mov rdx, rcx
+    cmp WORD PTR [rdx], 'v'
+    jne done
+    mov r8d, 3
+part:
+    add rdx, 2
+    xor r9d, r9d
+    xor r10d, r10d
+digit:
+    movzx r11d, WORD PTR [rdx]
+    sub r11d, '0'
+    cmp r11d, 9
+    ja partEnd
+    imul r9, r9, 10
+    add r9, r11
+    add rdx, 2
+    inc r10d
+    cmp r10d, 4
+    jbe digit
+bad:
+    xor eax, eax
+    ret
+partEnd:
+    test r10d, r10d
+    jz bad
+    imul rax, rax, 10000
+    add rax, r9
+    dec r8d
+    jz done
+    cmp WORD PTR [rdx], '.'
+    je part
+pad:
+    imul rax, rax, 10000
+    dec r8d
+    jnz pad
+done:
+    ret
+VersionNumber ENDP
+
+; rcx, rdx = версии -> eax = 1, если первая новее
+IsNewer PROC FRAME
+    begin
+    mov rsi, rdx
+    call VersionNumber
+    mov rbx, rax
+    inv VersionNumber, rsi
+    cmp rbx, rax
+    seta al
+    movzx eax, al
+    finish
+IsNewer ENDP
+
+; rcx = настройка, edx = значение по умолчанию -> eax
+GetNumber PROC FRAME
+    begin 128
+    mov ebx, edx
+    inv GetSetting, rcx, ADDR [rbp-128]
+    lea rsi, [rbp-128]
+    cmp WORD PTR [rsi], 0
+    je done
+    xor edi, edi
+    mov ecx, 7                                  ; не больше 6 цифр
+next:
+    movzx eax, WORD PTR [rsi]
+    test eax, eax
+    jz good
+    sub eax, '0'
+    cmp eax, 9
+    ja done
+    dec ecx
+    jz done
+    imul edi, edi, 10
+    add edi, eax
+    add rsi, 2
+    jmp next
+good:
+    mov ebx, edi
+done:
+    mov eax, ebx
+    finish
+GetNumber ENDP
+
+; rcx = настройка, edx = число
+SetNumber PROC FRAME
+    begin 32
+    mov rsi, rcx
+    mov ebx, edx
+    inv wsprintfW, ADDR [rbp-32], ADDR fNumber, ebx
+    inv SetSetting, rsi, ADDR [rbp-32]
+    finish
+SetNumber ENDP
+
+; -> eax = раз в сколько дней проверять, 0 = никогда
+UpdateDays PROC FRAME
+    begin
+    inv GetNumber, ADDR sUpdateDays, 7
+    cmp eax, MAX_DAYS
+    jbe done
+    mov eax, 7
+done:
+    finish
+UpdateDays ENDP
+
+; -> eax = номер сегодняшнего дня
+Today PROC FRAME
+    begin 16
+    inv GetSystemTimeAsFileTime, ADDR q1
+    mov rax, q1
+    mov rcx, 864000000000
+    xor edx, edx
+    div rcx
+    finish
+Today ENDP
+
+; rcx = процедура, rdx = параметр
+Spawn PROC FRAME
+    begin
+    mov r8, rcx
+    mov r9, rdx
+    inv CreateThread, 0, 0, r8, r9, 0, 0
+    inv CloseHandle, rax
+    finish
+Spawn ENDP
+
+; Через минуту после запуска, потом раз в час: если сети не было, попробуем снова.
+OnUpdateTimer PROC FRAME
+    begin
+    inv SetTimer, hMain, TIMER_UPDATE, 3600000, 0
+    inv DeleteFileW, ADDR updOld                ; осталась от прошлого обновления
+    call UpdateDays
+    mov ebx, eax
+    test eax, eax
+    jz done
+    inv GetNumber, ADDR sUpdateChecked, 0
+    mov esi, eax
+    call Today
+    sub eax, esi
+    jl due                                      ; часы перевели назад
+    cmp eax, ebx
+    jl done
+due:
+    inv StartCheck, 0
+done:
+    finish
+OnUpdateTimer ENDP
+
+; ecx = 1, если просил пользователь. Сама проверка молчит, если сети нет или обновлять нечего.
+StartCheck PROC FRAME
+    begin
+    cmp busy, 0
+    jne done
+    mov busy, 1
+    mov edx, ecx
+    inv Spawn, ADDR CheckThread, rdx
+done:
+    finish
+StartCheck ENDP
+
+; rcx = адрес, edx = флаги -> rax = запрос или 0
+HttpOpen PROC FRAME
+    begin
+    mov rsi, rcx
+    mov ebx, edx
+    inv InternetOpenW, ADDR sClass, 0, 0, 0, 0
+    mov hInet, rax
+    test rax, rax
+    jz done
+    inv InternetOpenUrlW, hInet, rsi, 0, 0, ebx, 0
+done:
+    finish
+HttpOpen ENDP
+
+; Узнаёт последнюю версию. rcx = 1, если просил пользователь
+CheckThread PROC FRAME
+    begin 48
+    mov r12, rcx
+    inv wsprintfW, ADDR urlBuf, ADDR fLatest, ADDR uRepo
+    inv HttpOpen, ADDR urlBuf, INET_FLAGS + NO_REDIRECT
+    test rax, rax
+    jz failed
+    mov rbx, rax
+    mov d5, SIZEOF netBuf
+    mov d6, 0
+    inv HttpQueryInfoW, rbx, 33, ADDR netBuf, ADDR d5, ADDR d6      ; HTTP_QUERY_LOCATION
+    test eax, eax
+    jz failed
+    lea rsi, netBuf
+    mov rdi, rsi
+next:
+    movzx eax, WORD PTR [rsi]
+    add rsi, 2
+    cmp eax, '/'
+    jne notSlash
+    mov rdi, rsi
+notSlash:
+    test eax, eax
+    jnz next
+    ; Тег попадает в адрес архива, поэтому ничего, кроме номера версии, не принимаем.
+    inv VersionNumber, rdi
+    test rax, rax
+    jz strange
+    cmp WORD PTR [rdx], 0
+    jne strange
+    inv lstrcpynW, ADDR newTag, rdi, 32
+    xor ebx, ebx
+    jmp report
+strange:
+    mov ebx, 13                                 ; ERROR_INVALID_DATA
+    jmp report
+failed:
+    inv GetLastError
+    mov ebx, eax
+report:
+    inv InternetCloseHandle, hInet
+    inv PostMessageW, hMain, WM_CHECKED, r12, rbx
+    xor eax, eax
+    finish
+CheckThread ENDP
+
+; ecx = 1, если просил пользователь, edx = код ошибки
+OnChecked PROC FRAME
+    begin
+    mov esi, ecx
+    mov ebx, edx
+    test ebx, ebx
+    jz haveTag
+    test esi, esi
+    jz idle
+    inv ShowError, K_update_error, ebx
+    jmp idle
+haveTag:
+    call Today
+    mov edx, eax
+    inv SetNumber, ADDR sUpdateChecked, edx
+    inv IsNewer, ADDR newTag, ADDR version
+    test eax, eax
+    jnz newer
+    test esi, esi
+    jz idle
+    inv Tr, K_update_latest
+    inv wsprintfW, ADDR lineBuf, ADDR fColon, rax, ADDR version
+    call Say
+    jmp idle
+newer:
+    inv Tr, K_update_found
+    inv wsprintfW, ADDR dialogText, ADDR fFound, ADDR version, ADDR newTag, rax
+    inv RunDialog, DLG_BUILD
+    lea rdx, sEmpty
+    cmp eax, IDC_CS
+    je install
+    lea rdx, sAsm
+    cmp eax, IDC_ASM
+    je install
+idle:
+    mov busy, 0
+    jmp done
+install:
+    inv Spawn, ADDR InstallThread, rdx
+done:
+    finish
+OnChecked ENDP
+
+; rcx = адрес, rdx = файл -> eax = код ошибки
+Download PROC FRAME
+    begin 48
+    mov r12, rdx
+    mov rdi, -1
+    inv HttpOpen, rcx, INET_FLAGS
+    test rax, rax
+    jz failed
+    mov rbx, rax
+    mov DWORD PTR [rbp-8], 0
+    mov d5, 4
+    mov d6, 0
+    inv HttpQueryInfoW, rbx, 20000013h, ADDR q1, ADDR d5, ADDR d6   ; код ответа числом
+    test eax, eax
+    jz failed
+    mov esi, 2                                  ; ERROR_FILE_NOT_FOUND
+    cmp DWORD PTR [rbp-8], 200
+    jne close
+    inv CreateFileW, r12, 40000000h, 0, 0, 2, 0, 0
+    mov rdi, rax
+    cmp rax, -1
+    je failed
+next:
+    inv InternetReadFile, rbx, ADDR netBuf, SIZEOF netBuf, ADDR d5
+    test eax, eax
+    jz failed
+    xor esi, esi
+    cmp d5, 0
+    je close
+    inv WriteFile, rdi, ADDR netBuf, d5, ADDR d6, 0
+    test eax, eax
+    jnz next
+failed:
+    inv GetLastError
+    mov esi, eax
+close:
+    cmp rdi, -1
+    je noFile
+    inv CloseHandle, rdi
+noFile:
+    inv InternetCloseHandle, hInet
+    mov eax, esi
+    finish
+Download ENDP
+
+; rcx = команда для tar, встроенного в Windows, rdx = рабочая папка -> eax = код ошибки
+RunTar PROC FRAME
+    begin 144
+    mov rsi, rcx
+    mov r12, rdx
+    inv GetSystemDirectoryW, ADDR filePath, 1024
+    inv lstrcatW, ADDR filePath, ADDR sTar
+    inv lstrcpyW, ADDR urlBuf, rsi              ; CreateProcessW портит команду
+    lea rdi, [rbp-128]
+    xor eax, eax
+    mov ecx, 16
+    rep stosq
+    mov DWORD PTR [rbp-104], 104                ; STARTUPINFOW, перед ней PROCESS_INFORMATION
+    inv CreateProcessW, ADDR filePath, ADDR urlBuf, 0, 0, 0, 08000000h, 0, r12, ADDR [rbp-104], ADDR [rbp-128]
+    test eax, eax
+    jz failed
+    inv WaitForSingleObject, QWORD PTR [rbp-128], -1
+    mov DWORD PTR [rbp-136], 1
+    inv GetExitCodeProcess, QWORD PTR [rbp-128], ADDR [rbp-136]
+    inv CloseHandle, QWORD PTR [rbp-128]
+    inv CloseHandle, QWORD PTR [rbp-120]
+    xor eax, eax
+    cmp DWORD PTR [rbp-136], 0
+    je done
+    mov eax, 13                                 ; ERROR_INVALID_DATA: архив не распаковался
+    jmp done
+failed:
+    inv GetLastError
+done:
+    finish
+RunTar ENDP
+
+; Скачивает и ставит newTag. rcx = окончание имени архива.
+; Работающий exe нельзя перезаписать, но можно переименовать. Он уходит в .old последним шагом, когда новый уже распакован.
+InstallThread PROC FRAME
+    begin
+    mov r12, rcx
+    inv wsprintfW, ADDR urlBuf, ADDR fDownload, ADDR uRepo, ADDR newTag, ADDR newTag, r12
+    inv Download, ADDR urlBuf, ADDR updZip      ; рядом с программой: если туда нельзя писать, узнаем сразу
+    mov ebx, eax
+    test eax, eax
+    jnz clean
+    inv CreateDirectoryW, ADDR updTemp, 0
+    inv RunTar, ADDR sTarExe, ADDR updTemp
+    mov ebx, eax
+    test eax, eax
+    jnz clean
+    inv RunTar, ADDR sTarRest, ADDR updDir
+    mov ebx, eax
+    test eax, eax
+    jnz clean
+    inv DeleteFileW, ADDR updOld
+    inv MoveFileW, ADDR exePath, ADDR updOld
+    test eax, eax
+    jz failed
+    inv MoveFileW, ADDR updNew, ADDR exePath
+    test eax, eax
+    jnz clean
+    inv GetLastError
+    mov ebx, eax
+    inv MoveFileW, ADDR updOld, ADDR exePath
+    jmp clean
+failed:
+    inv GetLastError
+    mov ebx, eax
+clean:
+    inv DeleteFileW, ADDR updNew
+    inv RemoveDirectoryW, ADDR updTemp
+    inv DeleteFileW, ADDR updZip
+    inv PostMessageW, hMain, WM_INSTALLED, 0, rbx
+    xor eax, eax
+    finish
+InstallThread ENDP
+
+; ecx = код ошибки
+OnInstalled PROC FRAME
+    begin
+    mov ebx, ecx
+    mov busy, 0
+    test ebx, ebx
+    jz restart
+    inv ShowError, K_update_error, ebx
+    jmp done
+restart:
+    mov restarting, 1
+    inv DestroyWindow, hMain
+done:
+    finish
+OnInstalled ENDP
+
+; Пути для обновления, все рядом с программой
+UpdatePaths PROC FRAME
+    begin
+    inv lstrcpynW, ADDR updDir, ADDR exePath, 1000
+    lea rdi, updDir
+    mov rbx, rdi
+next:
+    movzx eax, WORD PTR [rdi]
+    add rdi, 2
+    cmp eax, '\'
+    jne notSlash
+    mov rbx, rdi
+notSlash:
+    test eax, eax
+    jnz next
+    mov WORD PTR [rbx], 0
+    inv wsprintfW, ADDR updZip, ADDR fUpdZip, ADDR updDir
+    inv wsprintfW, ADDR updTemp, ADDR fUpdTemp, ADDR updDir
+    inv wsprintfW, ADDR updNew, ADDR fUpdNew, ADDR updDir
+    inv wsprintfW, ADDR updOld, ADDR fUpdOld, ADDR exePath
+    finish
+UpdatePaths ENDP
+
+VersionsOk PROC FRAME
+    begin
+    inv IsNewer, ADDR sV010, ADDR sV09
+    mov ebx, eax
+    inv IsNewer, ADDR sV10, ADDR sV0999
+    and ebx, eax
+    inv IsNewer, ADDR sV061, ADDR sV06
+    and ebx, eax
+    inv IsNewer, ADDR sV09, ADDR sDev
+    and ebx, eax
+    inv IsNewer, ADDR sV060, ADDR sV06          ; хвост от git describe не считается
+    xor eax, 1
+    and ebx, eax
+    inv IsNewer, ADDR sV06, ADDR sV060
+    xor eax, 1
+    and eax, ebx
+    finish
+VersionsOk ENDP
+
+; ============ Окна с вопросами ============
+
+AskDays PROC FRAME
+    begin
+    cmp busy, 0
+    jne done
+    mov busy, 1
+    inv Tr, K_update_period
+    mov rsi, rax
+    inv Tr, K_update_never
+    inv wsprintfW, ADDR dialogText, ADDR fBrackets, rsi, rax
+    inv RunDialog, DLG_DAYS
+    sub eax, DAYS_BASE
+    jl cancelled
+    mov edx, eax
+    inv SetNumber, ADDR sUpdateDays, edx
+cancelled:
+    mov busy, 0
+done:
+    finish
+AskDays ENDP
+
+; Показывает lineBuf
+Say PROC FRAME
+    begin
+    inv lstrcpynW, ADDR dialogText, ADDR lineBuf, 1100
+    inv RunDialog, DLG_TEXT
+    finish
+Say ENDP
+
+; ecx = номер окна в ресурсах, текст в dialogText -> eax = ответ
+RunDialog PROC FRAME
+    begin
+    mov ebx, ecx
+    mov r12, hBack                              ; под этим окном может быть открыто другое
+    call ApplyMenuTheme
+    call PickColors
+    inv CreateSolidBrush, colBack
+    mov hBack, rax
+    ; Шаблон копируем, чтобы для письма справа налево развернуть окно целиком.
+    inv FindResourceW, 0, rbx, 5
+    mov rsi, rax
+    inv SizeofResource, 0, rsi
+    mov ebx, eax
+    inv LoadResource, 0, rsi
+    inv LockResource, rax
+    mov rsi, rax
+    inv Alloc, ebx
+    mov rdi, rax
+    inv CopyBytes, rdi, rsi, ebx
+    mov eax, rtl
+    shl eax, 22                                 ; WS_EX_LAYOUTRTL
+    or [rdi+8], eax
+    inv DialogBoxIndirectParamW, hInst, rdi, 0, ADDR DlgProc, 0
+    mov ebx, eax
+    inv Free, rdi
+    inv DeleteObject, hBack
+    mov hBack, r12
+    mov eax, ebx
+    finish
+RunDialog ENDP
+
+; rcx = окно. Подгоняет размер под текст: всё, что ниже текста, сдвигается следом, середина окна остаётся на месте.
+FitText PROC FRAME
+    begin 64
+    mov rbx, rcx
+    inv GetDlgItem, rbx, IDC_TEXT
+    mov rsi, rax
+    inv GetWindowRect, rsi, ADDR [rbp-16]
+    inv MapWindowPoints, 0, rbx, ADDR [rbp-16], 2
+    ; размер текста
+    inv GetClientRect, rsi, ADDR [rbp-32]
+    mov r12d, [rbp-32].RECT.right
+    mov r13d, [rbp-32].RECT.bottom
+    inv GetDC, rsi
+    mov rdi, rax
+    inv SendMessageW, rsi, 31h, 0, 0            ; WM_GETFONT
+    inv SelectObject, rdi, rax
+    mov r14, rax
+    inv DrawTextW, rdi, ADDR dialogText, -1, ADDR [rbp-32], 0C10h   ; CALCRECT | NOPREFIX | WORDBREAK
+    inv SelectObject, rdi, r14
+    inv ReleaseDC, rsi, rdi
+    mov r14d, [rbp-32].RECT.right
+    mov r15d, [rbp-32].RECT.bottom
+    ; не уже ряда кнопок
+    inv GetDlgItem, rbx, 2
+    test rax, rax
+    jnz last
+    inv GetDlgItem, rbx, 1
+last:
+    inv GetWindowRect, rax, ADDR [rbp-48]
+    inv MapWindowPoints, 0, rbx, ADDR [rbp-48], 2
+    mov eax, [rbp-48].RECT.right
+    sub eax, [rbp-16].RECT.left
+    cmp r14d, eax
+    cmovl r14d, eax
+    sub r12d, r14d                              ; лишняя ширина и высота, могут быть и меньше нуля
+    sub r13d, r15d
+    mov eax, r13d
+    neg eax
+    inv ScrollWindow, rbx, 0, eax, 0, 0
+    inv SetWindowPos, rsi, 0, [rbp-16].RECT.left, [rbp-16].RECT.top, r14d, r15d, 14h    ; NOZORDER, NOACTIVATE
+    inv GetWindowRect, rbx, ADDR [rbp-32]
+    mov r14d, [rbp-32].RECT.right
+    sub r14d, [rbp-32].RECT.left
+    sub r14d, r12d
+    mov r15d, [rbp-32].RECT.bottom
+    sub r15d, [rbp-32].RECT.top
+    sub r15d, r13d
+    sar r12d, 1
+    add r12d, [rbp-32].RECT.left
+    sar r13d, 1
+    add r13d, [rbp-32].RECT.top
+    inv SetWindowPos, rbx, 0, r12d, r13d, r14d, r15d, 14h
+    finish
+FitText ENDP
+
+DlgProc PROC FRAME
+    begin 48
+    mov rbx, rcx
+    mov r12, r8
+    mov r13, r9
+    cmp edx, 110h               ; WM_INITDIALOG
+    je init
+    cmp edx, 111h               ; WM_COMMAND
+    je command
+    cmp edx, 133h               ; WM_CTLCOLOREDIT, BTN, DLG, STATIC
+    je color
+    cmp edx, 135h
+    je color
+    cmp edx, 136h
+    je color
+    cmp edx, 138h
+    je color
+no:
+    xor eax, eax
+    jmp done
+color:
+    inv SetTextColor, r12, colFore
+    inv SetBkColor, r12, colBack
+    mov rax, hBack
+    jmp done
+init:
+    ; Обращения к элементам, которых в этом окне нет, ничего не делают.
+    inv SetDlgItemTextW, rbx, IDC_TEXT, ADDR dialogText
+    inv FitText, rbx
+    inv Tr, K_update_later
+    inv SetDlgItemTextW, rbx, 2, rax
+    inv SendDlgItemMessageW, rbx, IDC_DAYS, 0C5h, 3, 0              ; EM_LIMITTEXT
+    call UpdateDays
+    inv SetDlgItemInt, rbx, IDC_DAYS, eax, 0
+    inv LoadIconW, hInst, 1
+    inv SendMessageW, rbx, 80h, 0, rax                              ; WM_SETICON
+    call ThemeDark
+    mov d5, eax
+    inv DwmSetWindowAttribute, rbx, 20, ADDR d5, 4                  ; тёмный заголовок
+    cmp d5, 0
+    je yes
+    inv EnumChildWindows, rbx, ADDR DarkControl, 0
+yes:
+    mov eax, 1
+    jmp done
+command:
+    test r12d, 0FFFF0000h                                           ; только нажатия, не изменения поля
+    jnz no
+    movzx edx, r12w
+    cmp edx, 1
+    jne answer
+    inv GetDlgItemInt, rbx, IDC_DAYS, ADDR d5, 0
+    xor edx, edx                                                    ; пустое поле = отказ
+    cmp d5, 0
+    je answer
+    mov edx, MAX_DAYS
+    cmp eax, edx
+    cmovb edx, eax
+    add edx, DAYS_BASE
+answer:
+    inv EndDialog, rbx, rdx
+    jmp yes
+done:
+    finish
+DlgProc ENDP
+
+DarkControl PROC FRAME
+    begin
+    mov rbx, rcx
+    inv GetDlgCtrlID, rbx
+    lea rdx, sDarkMode
+    lea rcx, sDarkEdit
+    cmp eax, IDC_DAYS
+    cmove rdx, rcx
+    inv SetWindowTheme, rbx, rdx, 0
+    mov eax, 1
+    finish
+DarkControl ENDP
 
 ; ============ Окно и запуск ============
 
@@ -2163,6 +2932,10 @@ WndProc PROC FRAME
     je sound
     cmp esi, WM_TRAY
     je trayMsg
+    cmp esi, WM_CHECKED
+    je checked
+    cmp esi, WM_INSTALLED
+    je installed
     cmp esi, 0Fh                ; WM_PAINT
     je paint
     cmp esi, 113h               ; WM_TIMER
@@ -2198,11 +2971,22 @@ paint:
 timer:
     cmp r12d, TIMER_TIP
     je tip
+    cmp r12d, TIMER_UPDATE
+    je updateTimer
 hide:
     call ClearPopup
     jmp zero
 tip:
     call ShowTip
+    jmp zero
+updateTimer:
+    call OnUpdateTimer
+    jmp zero
+checked:
+    inv OnChecked, r12d, r13d
+    jmp zero
+installed:
+    inv OnInstalled, r13d
     jmp zero
 menuSelect:
     inv OnMenuSelect, r12d
@@ -2385,6 +3169,10 @@ SelfTest PROC FRAME
     test eax, eax
     mov ebx, 2
     jz done
+    call VersionsOk
+    test eax, eax
+    mov ebx, 3
+    jz done
     inv GetCurrentProcessId
     mov testPid, eax
     inv CreateEventW, 0, 1, 0, 0
@@ -2410,6 +3198,7 @@ start PROC FRAME
     mov hHeap, rax
     inv GetModuleFileNameW, 0, ADDR exePath, 1024
     call LoadLanguages
+    call UpdatePaths
     call IsTest
     test eax, eax
     jz normal
@@ -2424,6 +3213,7 @@ normal:
     inv CoInitializeEx, 0, 2
     call CreateWindows
     inv UpdateTray, 0
+    inv SetTimer, hMain, TIMER_UPDATE, 60000, 0
     inv CreateThread, 0, 0, ADDR Watcher, 0, 0, 0
 nextMessage:
     inv GetMessageW, ADDR msg, 0, 0, 0

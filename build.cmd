@@ -6,7 +6,7 @@ cd /d "%~dp0"
 set "VER=%~1"
 if not defined VER for /f %%v in ('git describe --tags --always --dirty 2^>nul') do set "VER=%%v"
 if not defined VER set "VER=dev"
->version.txt echo %VER%-asm
+>version.txt echo %VER%
 
 set "VS="
 for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VS=%%i"

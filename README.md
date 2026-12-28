@@ -16,7 +16,8 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 - **Light, dark and system themes** for the menu and the popup.
 - **Popup in any corner** — bottom right by default; pick another one in the menu and a sample popup shows up there.
 - **Start with Windows**, turn popups off, or restart the app from the menu.
-- **About** submenu — version, author, contacts and a link to this page.
+- **Updates itself** — looks for a new release every 7 days, asks which build to download, C# or assembler, and restarts. Set the number of days in the menu, 0 turns the check off.
+- **About** submenu — version, build (C# or asm), author, contacts and a link to this page.
 
 ![Tray menu in the dark theme with the language list](docs/menu-dark.png)
 
@@ -28,6 +29,8 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 2. Run `whrsnd.exe`. The icon appears in the tray, possibly behind the `^` arrow.
 
 Keep the `lang` folder next to `whrsnd.exe`: without it only English is available. The app is not signed, so Windows SmartScreen may show a warning on the first run.
+
+The update check is the only time the app goes online by itself: it asks GitHub for the number of the latest release and sends nothing about you or your sounds. An update replaces `whrsnd.exe` and the bundled language packs; settings and packs you added stay.
 
 ## Adding a language
 
@@ -50,6 +53,7 @@ Good to know:
 - Missing, empty or damaged lines, and lines over 200 characters, are replaced with English ones. A bad pack never breaks the app.
 - Lines starting with `#` are comments.
 - Right-to-left languages are mirrored automatically.
+- An update overwrites the bundled packs, so keep a copy if you edit one of them.
 
 ## Limitations
 
@@ -63,7 +67,7 @@ This branch holds the version written in x64 assembler (`whrsnd.asm`). The C# ve
 
 Run `build.cmd`. It needs Visual Studio or its Build Tools with the C++ x64 component, which includes the MASM assembler. Close the app first, otherwise the file is locked.
 
-`whrsnd.exe --test` plays a short sound and checks that the app catches itself. Exit code `0` means everything works, `1` means the sound was not detected, `2` means a language pack is incomplete.
+`whrsnd.exe --test` plays a short sound and checks that the app catches itself. Exit code `0` means everything works, `1` means the sound was not detected, `2` means a language pack is incomplete, `3` means versions are compared incorrectly.
 
 ## License
 
