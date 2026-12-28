@@ -29,6 +29,8 @@ When an app makes a sound, a silent popup in the corner of the screen shows whic
 
 Keep the `lang` folder next to `whrsnd.exe`: without it only English is available. The app is not signed, so Windows SmartScreen may show a warning on the first run.
 
+The archive ending in `-asm` holds the same app written in x64 assembler. It takes about 4 MB of memory instead of 26 and uses the native Windows menu. Settings and language packs are shared, so you can switch between the two at any time.
+
 ## Adding a language
 
 Each language is a separate UTF-8 text file in the `lang` folder.
@@ -60,6 +62,8 @@ Good to know:
 ## Build
 
 Run `build.cmd`. It uses the C# compiler that ships with Windows, so there is nothing to install. Close the app first, otherwise the file is locked.
+
+The assembler version lives in the [`asm`](https://github.com/varmtlys/whrsnd/tree/asm) branch.
 
 `whrsnd.exe --test` plays a short sound and checks that the app catches itself. Exit code `0` means everything works, `1` means the sound was not detected, `2` means a language pack is incomplete.
 

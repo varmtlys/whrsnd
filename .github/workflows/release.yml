@@ -14,25 +14,42 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # The assembler version lives in its own branch and ships as a separate archive.
+      - uses: actions/checkout@v5
+        with:
+          ref: asm
+          path: asm
+
       - name: Build
         shell: cmd
-        run: build.cmd
+        run: call build.cmd
 
-      # The runner has no sound card, so only exit code 2 (broken language packs) is a failure here.
+      - name: Build the assembler version
+        shell: cmd
+        run: |
+          xcopy /e /i /y /q lang asm\lang || exit /b 1
+          call asm\build.cmd %GITHUB_REF_NAME%
+
+      # The runner has no sound card, so exit code 1 (sound not caught) is fine here.
+      # 2 means broken language packs, anything else is a crash.
       - name: Check language packs
         shell: pwsh
         run: |
-          $p = Start-Process .\whrsnd.exe --test -PassThru -Wait
-          "self-test exit code: $($p.ExitCode)"
-          if ($p.ExitCode -eq 2) { exit 1 }
+          foreach ($exe in 'whrsnd.exe', 'asm\whrsnd.exe') {
+            $p = Start-Process ".\$exe" --test -PassThru -Wait
+            "$exe self-test exit code: $($p.ExitCode)"
+            if ($p.ExitCode -notin 0, 1) { exit 1 }
+          }
           exit 0
 
       - name: Pack
         shell: pwsh
-        run: Compress-Archive whrsnd.exe, lang, LICENSE "whrsnd-$env:GITHUB_REF_NAME.zip"
+        run: |
+          Compress-Archive whrsnd.exe, lang, LICENSE "whrsnd-$env:GITHUB_REF_NAME.zip"
+          Compress-Archive asm\whrsnd.exe, lang, LICENSE "whrsnd-$env:GITHUB_REF_NAME-asm.zip"
 
       - name: Publish
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME "whrsnd-$env:GITHUB_REF_NAME.zip" --verify-tag --title $env:GITHUB_REF_NAME --notes-file RELEASE_NOTES.md
+        run: gh release create $env:GITHUB_REF_NAME "whrsnd-$env:GITHUB_REF_NAME.zip" "whrsnd-$env:GITHUB_REF_NAME-asm.zip" --verify-tag --title $env:GITHUB_REF_NAME --notes-file RELEASE_NOTES.md
